@@ -194,10 +194,8 @@ mod imp {
         out
     }
 
-    /// Otwiera plik do odczytu z pełnym współdzieleniem (nie blokuje zapisu,
-    /// zmiany nazwy ani usunięcia pliku przez inne programy) i niskim
-    /// priorytetem odczytów z dysku.
-    pub fn open(path: &Path) -> std::io::Result<File> {
+    /// Błąd dla plików, których odczyt ściągałby dane z sieci.
+    fn check_local(path: &Path) -> std::io::Result<()> {
         use std::os::windows::fs::MetadataExt;
         // Pliki tylko w chmurze (OneDrive "dostępne online") i przeniesione
         // do archiwum: odczyt ściągnąłby je z powrotem na dysk.
@@ -208,6 +206,14 @@ mod imp {
         if attributes & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0 {
             return Err(std::io::Error::other("offline file"));
         }
+        Ok(())
+    }
+
+    /// Otwiera plik do odczytu z pełnym współdzieleniem (nie blokuje zapisu,
+    /// zmiany nazwy ani usunięcia pliku przez inne programy) i niskim
+    /// priorytetem odczytów z dysku.
+    pub fn open(path: &Path) -> std::io::Result<File> {
+        check_local(path)?;
         // Bez FILE_FLAG_SEQUENTIAL_SCAN: z tą flagą Windows odkłada
         // przeczytane strony na listę o najniższym priorytecie i usuwa je z
         // pamięci jako pierwsze.
@@ -223,6 +229,19 @@ mod imp {
             )
         };
         Ok(file)
+    }
+
+    /// Otwiera plik do testu szybkości: zwykły priorytet odczytów; `direct` -
+    /// z pominięciem pamięci podręcznej Windows (odczyt zawsze z dysku).
+    pub fn open_bench(path: &Path, direct: bool) -> std::io::Result<File> {
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        check_local(path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).share_mode(7);
+        if direct {
+            options.custom_flags(FILE_FLAG_NO_BUFFERING);
+        }
+        options.open(path)
     }
 }
 
@@ -243,9 +262,13 @@ mod imp {
     pub fn open(path: &Path) -> std::io::Result<File> {
         File::open(path)
     }
+
+    pub fn open_bench(path: &Path, _direct: bool) -> std::io::Result<File> {
+        File::open(path)
+    }
 }
 
-pub use imp::{memory, volumes};
+pub use imp::{memory, open_bench, volumes};
 
 /// Otwiera plik do wczytania do pamięci.
 pub fn open(path: &Path) -> std::io::Result<File> {

@@ -39,6 +39,21 @@ Tune Cache does what the RAM read cache in PrimoCache does: data that is often r
 - **Settings** – limit, refresh interval, start with Windows, minimize to the tray, pause, clear learned data.
 - **Most read files** – what is in memory and how hot it is.
 
+## Speed test
+
+The **Speed test** button checks whether the cache really helps on your computer. It takes a sample
+(up to 512 MB) of the data Tune Cache keeps in RAM for the chosen drive and reads the same places of
+the files twice, with the two tests known from CrystalDiskMark (SEQ1M Q1T1 and RND4K Q1T1, read only):
+
+- **From the drive** - reads that bypass the Windows cache (`FILE_FLAG_NO_BUFFERING`), the way
+  CrystalDiskMark measures. This is how long the read would take without the program.
+- **From memory** - normal reads, the way programs and games read files.
+
+The **Gain** column is the ratio of the two. The test writes nothing and creates no test file.
+CrystalDiskMark itself cannot show the difference: it always bypasses the cache and measures the bare drive.
+
+<img src="docs/screenshots/speedtest.png" width="820" alt="Speed test window">
+
 ## Safe by design
 
 - **No driver.** Writes go to the drive exactly as before.

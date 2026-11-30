@@ -48,6 +48,21 @@ odczytów* pokazuje "działa", a *Ostatnie odświeżenie* kilka GB/s.
   minimalizowanie do zasobnika, wstrzymanie, wyczyszczenie poznanych danych.
 - **Najczęściej czytane pliki** - co jest w pamięci i jak często używane.
 
+## Test szybkości
+
+Przycisk **Test szybkości** sprawdza, czy program faktycznie coś daje na tym komputerze. Bierze próbkę
+(do 512 MB) danych, które Tune Cache trzyma w pamięci RAM dla wybranego dysku, i czyta te same miejsca
+plików dwa razy, dwoma testami znanymi z CrystalDiskMark (SEQ1M Q1T1 i RND4K Q1T1, tylko odczyt):
+
+- **Z dysku** - odczyt z pominięciem pamięci podręcznej Windows (`FILE_FLAG_NO_BUFFERING`), tak jak
+  mierzy CrystalDiskMark. Tyle trwałby odczyt bez programu.
+- **Z pamięci** - zwykły odczyt, taki jak w programach i grach.
+
+Kolumna **Zysk** to stosunek obu wyników. Test niczego nie zapisuje i nie tworzy pliku testowego.
+Sam CrystalDiskMark nie pokaże różnicy: zawsze omija pamięć podręczną i mierzy goły dysk.
+
+<img src="docs/screenshots/speedtest.png" width="820" alt="Okno testu szybkości">
+
 ## Bezpieczeństwo danych i pamięci
 
 - **Bez sterownika.** Zapisy idą na dysk tak jak zwykle.

@@ -6,6 +6,7 @@
 //! uruchomieniu komputera. Opis działania jest w `engine.rs`.
 
 mod autostart;
+mod bench;
 mod engine;
 #[cfg(windows)]
 mod etw;

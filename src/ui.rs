@@ -7,6 +7,7 @@ use eframe::egui::{
     self, vec2, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke,
 };
 
+use crate::bench::{Bench, Failure, Phase, Progress, Report, Row};
 use crate::engine::{Engine, Refresh, State, Status};
 use crate::heat::{FileStat, Stats};
 use crate::i18n::tr;
@@ -193,6 +194,10 @@ pub struct App {
     confirm_clear: Option<Instant>,
     new_excluded: String,
     demo: bool,
+    bench: Bench,
+    bench_open: bool,
+    /// Dysk wybrany do testu szybkości.
+    bench_letter: String,
 }
 
 impl App {
@@ -232,6 +237,10 @@ impl App {
             confirm_clear: None,
             new_excluded: String::new(),
             demo,
+            bench: Bench::default(),
+            // `--demo --bench`: zrzut ekranu z otwartym testem szybkości.
+            bench_open: demo && std::env::args().any(|a| a == "--bench"),
+            bench_letter: String::new(),
         }
     }
 
@@ -265,6 +274,16 @@ impl App {
                     crate::i18n::set_english(!english);
                     self.cfg.language = Some(crate::i18n::code().to_owned());
                     self.cfg.save();
+                }
+                if ui
+                    .button(tr("Test szybkości", "Speed test"))
+                    .on_hover_text(tr(
+                        "Sprawdza, ile szybciej czytane są dane trzymane w pamięci niż te same dane prosto z dysku.",
+                        "Checks how much faster the data kept in memory is read than the same data straight from the drive.",
+                    ))
+                    .clicked()
+                {
+                    self.bench_open = !self.bench_open;
                 }
                 let label = if self.cfg.paused { tr("Wznów", "Resume") } else { tr("Wstrzymaj", "Pause") };
                 if ui
@@ -630,6 +649,200 @@ impl App {
             }
         });
     }
+
+    /// Okno testu szybkości.
+    fn bench_window(&mut self, ctx: &egui::Context, status: &Status) {
+        if !self.bench_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(tr("Test szybkości odczytu", "Read speed test"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                self.bench_body(ui, status);
+            });
+        self.bench_open = open;
+    }
+
+    fn bench_body(&mut self, ui: &mut egui::Ui, status: &Status) {
+        let drives: Vec<&Volume> = status.volumes.iter().filter(|v| self.cfg.volume_on(&v.letter)).collect();
+        if self.demo {
+            self.bench_letter = demo_report().letter;
+        } else if !drives.iter().any(|v| v.letter == self.bench_letter) {
+            self.bench_letter = drives.first().map(|v| v.letter.clone()).unwrap_or_default();
+        }
+        let progress = if self.demo { Progress::Done(demo_report()) } else { self.bench.progress() };
+        let running = matches!(progress, Progress::Running(..));
+        ui.horizontal(|ui| {
+            ui.label(tr("Dysk", "Drive"));
+            ui.add_enabled_ui(!running, |ui| {
+                egui::ComboBox::from_id_salt("bench-drive").selected_text(self.bench_letter.clone()).show_ui(ui, |ui| {
+                    for v in &drives {
+                        let name = format!("{}  {}  {}", v.letter, v.label, v.kind.label());
+                        ui.selectable_value(&mut self.bench_letter, v.letter.clone(), name);
+                    }
+                });
+            });
+            if running {
+                if ui.button(tr("Przerwij", "Stop")).clicked() {
+                    self.bench.stop();
+                }
+            } else {
+                let loading = matches!(status.state, State::Loading { .. });
+                let can = !self.bench_letter.is_empty() && !loading && !self.demo;
+                let start = ui
+                    .add_enabled(can, egui::Button::new(tr("Rozpocznij test", "Start the test")))
+                    .on_disabled_hover_text(tr("Poczekaj na koniec odświeżania danych.", "Wait until the refresh ends."));
+                if start.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.bench.start(self.bench_letter.clone(), self.engine.cached(), move || ctx.request_repaint());
+                }
+            }
+        });
+        ui.add_space(4.0);
+        match &progress {
+            Progress::Idle => {}
+            Progress::Running(phase, fraction) => {
+                let what = match phase {
+                    Phase::SeqCache => tr("odczyt kolejny z pamięci", "sequential read from memory"),
+                    Phase::SeqDisk => tr("odczyt kolejny z dysku", "sequential read from the drive"),
+                    Phase::RndCache => tr("odczyt losowy z pamięci", "random read from memory"),
+                    Phase::RndDisk => tr("odczyt losowy z dysku", "random read from the drive"),
+                };
+                ui.label(RichText::new(what).size(12.5).color(MUTED));
+                bar(ui, *fraction, ACCENT);
+            }
+            Progress::Failed(failure) => {
+                let letter = &self.bench_letter;
+                let text = match failure {
+                    Failure::NoData => trf!(
+                        "Na dysku {letter} program trzyma teraz w pamięci za mało danych, żeby było co mierzyć. Program najpierw musi poznać, co jest czytane z dysku: używaj komputera jak zwykle, potem kliknij „Odśwież teraz” i powtórz test.",
+                        "The program keeps too little data from drive {letter} in memory to measure anything. It first has to learn what is read from the drive: use the computer as usual, then click \"Refresh now\" and repeat the test."
+                    ),
+                    _ => trf!(
+                        "Plików z dysku {letter} nie udało się otworzyć do odczytu z pominięciem pamięci.",
+                        "The files on drive {letter} could not be opened for reading that bypasses the memory."
+                    ),
+                };
+                ui.label(RichText::new(text).color(WARN));
+            }
+            Progress::Done(report) => bench_report(ui, report),
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(tr(
+                "Test czyta próbkę danych, które program trzyma w pamięci RAM - dwa razy te same miejsca plików. „Z dysku” to odczyt z pominięciem pamięci, tak jak mierzy CrystalDiskMark: tyle trwałby bez programu. „Z pamięci” to zwykły odczyt, taki jak w programach i grach. Test niczego nie zapisuje. Sam CrystalDiskMark nie pokaże różnicy, bo zawsze omija pamięć i mierzy goły dysk.",
+                "The test reads a sample of the data the program keeps in RAM - the same places of the files twice. \"From the drive\" bypasses the memory, the way CrystalDiskMark measures: that is how long it would take without the program. \"From memory\" is a normal read, as programs and games do it. The test writes nothing. CrystalDiskMark itself shows no difference, because it always bypasses the memory and measures the bare drive.",
+            ))
+            .size(11.5)
+            .color(MUTED),
+        );
+    }
+}
+
+/// Liczba z odstępami między tysiącami.
+fn grouped(value: f64) -> String {
+    let digits = format!("{:.0}", value.max(0.0));
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Szybkość w MB/s: jedno miejsce po przecinku poniżej 100.
+fn speed(mbps: f64) -> String {
+    if mbps < 100.0 {
+        format!("{mbps:.1}")
+    } else {
+        grouped(mbps)
+    }
+}
+
+fn gain(row: &Row) -> String {
+    match row.gain() {
+        Some(g) if g >= 10.0 => format!("{}×", grouped(g)),
+        Some(g) => format!("{g:.1}×"),
+        None => "-".to_owned(),
+    }
+}
+
+/// Tabela wyników testu szybkości.
+fn bench_report(ui: &mut egui::Ui, r: &Report) {
+    let head = |ui: &mut egui::Ui, text: &str| {
+        ui.label(RichText::new(text).font(semibold(12.0)).color(ACCENT));
+    };
+    let number = |ui: &mut egui::Ui, value: String, sub: String, color: Color32| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(value).font(semibold(22.0)).color(color));
+            ui.label(RichText::new(sub).size(11.5).color(MUTED));
+        });
+    };
+    egui::Grid::new("bench-results").num_columns(4).spacing(vec2(28.0, 10.0)).min_col_width(96.0).show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        head(ui, "TEST");
+        head(ui, tr("Z DYSKU", "FROM THE DRIVE"));
+        head(ui, tr("Z PAMIĘCI", "FROM MEMORY"));
+        head(ui, tr("ZYSK", "GAIN"));
+        ui.end_row();
+        let rows = [
+            ("SEQ1M Q1T1", tr("kolejno, bloki 1 MiB", "sequential, 1 MiB blocks"), &r.seq),
+            ("RND4K Q1T1", tr("losowo, bloki 4 KiB", "random, 4 KiB blocks"), &r.rnd),
+        ];
+        for (i, (name, what, row)) in rows.into_iter().enumerate() {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(name).font(semibold(14.0)).color(Color32::WHITE));
+                ui.label(RichText::new(what).size(11.5).color(MUTED));
+            });
+            for pass in [&row.disk, &row.cache] {
+                // Przy odczycie losowym liczy się też liczba odczytów na sekundę.
+                let sub = if i == 1 { format!("MB/s · {} IOPS", grouped(pass.iops())) } else { "MB/s".to_owned() };
+                number(ui, speed(pass.mbps()), sub, Color32::WHITE);
+            }
+            let good = row.gain().is_some_and(|g| g >= 1.5);
+            number(ui, gain(row), String::new(), if good { OK } else { WARN });
+            ui.end_row();
+        }
+    });
+    ui.add_space(4.0);
+    let (letter, files) = (&r.letter, r.files);
+    ui.label(
+        RichText::new(trf!(
+            "Próbka: {} z {files} plików trzymanych w pamięci, dysk {letter}.",
+            "Sample: {} from {files} files kept in memory, drive {letter}.",
+            size(r.sample)
+        ))
+        .size(12.5)
+        .color(MUTED),
+    );
+    let (text, color) = if r.rnd.gain().is_some_and(|g| g >= 1.5) || r.seq.gain().is_some_and(|g| g >= 1.5) {
+        (
+            tr(
+                "Dane trzymane przez program są czytane szybciej niż z dysku - program działa.",
+                "The data kept by the program is read faster than from the drive - the program works.",
+            ),
+            OK,
+        )
+    } else {
+        (
+            tr(
+                "Odczyt z pamięci nie jest wyraźnie szybszy. Albo Windows usunął te dane z pamięci (kliknij „Odśwież teraz” i powtórz test), albo dysk jest tak szybki, że pamięć nic nie dodaje.",
+                "Reading from memory is not clearly faster. Either Windows dropped this data from memory (click \"Refresh now\" and repeat the test), or the drive is so fast that memory adds nothing.",
+            ),
+            WARN,
+        )
+    };
+    ui.label(RichText::new(text).color(color));
 }
 
 impl eframe::App for App {
@@ -686,6 +899,7 @@ impl eframe::App for App {
                 .color(MUTED),
             );
         });
+        self.bench_window(ui.ctx(), &status);
         // Odczyty pamięci i liczniki odświeżamy co sekundę, gdy okno jest widoczne.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -735,12 +949,31 @@ fn demo_status() -> Status {
     }
 }
 
+/// Przykładowy wynik testu szybkości (`--demo`): dysk talerzowy.
+fn demo_report() -> Report {
+    use crate::bench::Pass;
+    let pass = |mbps: f64, block: f64| Pass { bytes: (mbps * 1e6) as u64, ops: (mbps * 1e6 / block) as u64, secs: 1.0 };
+    Report {
+        letter: "E:".to_owned(),
+        sample: 512 << 20,
+        files: 37,
+        seq: Row { disk: pass(182.4, 1048576.0), cache: pass(6140.0, 1048576.0) },
+        rnd: Row { disk: pass(0.71, 4096.0), cache: pass(1385.0, 4096.0) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn formats() {
+        assert_eq!(grouped(1234567.4), "1 234 567");
+        assert_eq!(grouped(999.0), "999");
+        assert_eq!((speed(0.714), speed(182.44), speed(6140.0)), ("0.7".to_owned(), "182".to_owned(), "6 140".to_owned()));
+        assert_eq!(gain(&demo_report().rnd), "1 951×");
+        assert_eq!(gain(&demo_report().seq), "34×");
+        assert_eq!(gain(&Row::default()), "-");
         assert_eq!(gb(3 * GIB / 2), "1.5 GB");
         assert_eq!(size(300 << 20), "300 MB");
         assert_eq!(size(2 * GIB), "2.0 GB");

@@ -90,6 +90,7 @@ enum Cmd {
 pub struct Engine {
     tx: Sender<Cmd>,
     status: Arc<Mutex<Status>>,
+    tracker: Arc<Mutex<Tracker>>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -101,11 +102,13 @@ impl Engine {
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (s, st) = (status.clone(), stop.clone());
+        let state_path = crate::settings::state_path();
+        let tracker = Arc::new(Mutex::new(Tracker::new(Map::load(&state_path), std::process::id())));
+        let (s, st, t) = (status.clone(), stop.clone(), tracker.clone());
         let worker = crate::spawn("engine", move || {
-            Worker::new(cfg, elevated, first_load, s, st, Box::new(repaint)).run(rx);
+            Worker::new(cfg, elevated, first_load, state_path, t, s, st, Box::new(repaint)).run(rx);
         });
-        Self { tx, status, stop, worker: Some(worker) }
+        Self { tx, status, tracker, stop, worker: Some(worker) }
     }
 
     /// Nowe ustawienia; trwające odświeżanie jest przerywane i zaczyna się
@@ -131,6 +134,10 @@ impl Engine {
         s
     }
 
+    /// Fragmenty plików trzymane teraz w pamięci (próbka do testu szybkości).
+    pub fn cached(&self) -> Vec<(Arc<str>, Vec<u32>)> {
+        self.tracker.lock().map(|t| t.map.cached()).unwrap_or_default()
+    }
 
     /// Koniec programu: zapis mapy i zamknięcie sesji śledzenia.
     pub fn shutdown(&mut self) {
@@ -245,17 +252,18 @@ struct Worker {
 }
 
 impl Worker {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         cfg: Config,
         elevated: bool,
         first_load: Duration,
+        state_path: PathBuf,
+        tracker: Arc<Mutex<Tracker>>,
         status: Arc<Mutex<Status>>,
         stop: Arc<AtomicBool>,
         repaint: Box<dyn Fn() + Send>,
     ) -> Self {
-        let state_path = crate::settings::state_path();
         let now = Instant::now();
-        let tracker = Arc::new(Mutex::new(Tracker::new(Map::load(&state_path), std::process::id())));
         Self {
             cfg,
             elevated,

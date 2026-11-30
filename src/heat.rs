@@ -171,6 +171,18 @@ impl Map {
         }
     }
 
+    /// Fragmenty trzymane teraz w pamięci; pliki posortowane po ścieżce.
+    pub fn cached(&self) -> Vec<(Arc<str>, Vec<u32>)> {
+        let mut out: Vec<(Arc<str>, Vec<u32>)> = self
+            .files
+            .iter()
+            .map(|(f, cells)| (f.clone(), cells.iter().filter(|(_, c)| c.cached).map(|(i, _)| *i).collect::<Vec<u32>>()))
+            .filter(|(_, chunks)| !chunks.is_empty())
+            .collect();
+        out.sort();
+        out
+    }
+
     #[cfg(test)]
     pub fn cached_bytes(&self) -> u64 {
         self.files.values().flat_map(|c| c.values()).filter(|c| c.cached).count() as u64 * CHUNK
