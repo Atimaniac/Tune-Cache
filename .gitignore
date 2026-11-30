@@ -1,0 +1,11 @@
+# Wyniki budowania
+/target/
+/dist/
+
+# Ustawienia i poznane dane zapisywane obok programu
+tunecache-config.json
+tunecache-state.json
+tunecache-state.json.tmp
+
+# Notatki robocze (tylko lokalnie)
+/CLAUDE.md
