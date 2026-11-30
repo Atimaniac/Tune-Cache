@@ -21,7 +21,7 @@ Learns which data is read from your drives most often and keeps it in memory, al
 
 Tune Cache does what the RAM read cache in PrimoCache does: data that is often read from a drive is kept in RAM, so programs get it from memory instead of the drive. It works for every program, not only games. It is a sibling of [Tune Center](https://github.com/Atimaniac/tune-center) and looks the same.
 
-> **Status: first version (0.1.0).** It builds for Windows and its logic is covered by tests, but it has not yet been checked on many computers. After the first start, see whether *Read tracking* shows "on" and whether *Last refresh* reports several GB/s.
+> **Status: first release (1.0.0).** It builds for Windows and its logic is covered by tests, but it has not yet been checked on many computers. After the first start, see whether *Read tracking* shows "on" and whether *Last refresh* reports several GB/s.
 
 ## How it works
 
@@ -64,6 +64,8 @@ The gain is largest on hard drives and SATA SSDs and small on a fast NVMe drive.
 # Rust (stable, MSVC)
 .\build.ps1        # cargo build --release -> dist\tunecache.exe
 ```
+
+Or download `tunecache.exe` from the [latest release](https://github.com/Atimaniac/Tune-Cache/releases/latest) – it needs no installation. Keep it in a folder you can write to: the settings and the learned data are saved next to the program.
 
 Run `dist\tunecache.exe`. Without administrator rights the program keeps only previously learned data in memory; the *Restart as administrator* button turns learning on.
 

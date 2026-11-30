@@ -12,7 +12,7 @@ zamiast z dysku. Działa dla wszystkich programów, nie tylko gier. To program
 bliźniaczy do [Tune Center](https://github.com/Atimaniac/tune-center) i
 wygląda tak samo.
 
-**Stan: pierwsza wersja (0.1.0).** Program buduje się dla Windows, a jego
+**Stan: pierwsze wydanie (1.0.0).** Program buduje się dla Windows, a jego
 logika jest objęta testami, ale nie był jeszcze sprawdzony na wielu
 komputerach. Po pierwszym uruchomieniu warto zajrzeć, czy *Śledzenie
 odczytów* pokazuje "działa", a *Ostatnie odświeżenie* kilka GB/s.
@@ -86,7 +86,10 @@ W PowerShell, w katalogu projektu (Rust stable, MSVC):
 
     .\build.ps1
 
-Gotowy program trafia do `dist\tunecache.exe`. Bez uprawnień administratora
+Gotowy program trafia do `dist\tunecache.exe`. Można też pobrać
+`tunecache.exe` z [najnowszego wydania](https://github.com/Atimaniac/Tune-Cache/releases/latest) -
+nie wymaga instalacji. Trzymaj go w folderze z prawem zapisu: ustawienia i
+poznane dane są zapisywane obok programu. Bez uprawnień administratora
 program trzyma w pamięci tylko dane poznane wcześniej; przycisk *Uruchom jako
 administrator* włącza poznawanie.
 
