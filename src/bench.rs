@@ -11,10 +11,13 @@
 //!   (FILE_FLAG_NO_BUFFERING) - tak mierzy CrystalDiskMark; tyle trwałby
 //!   odczyt, gdyby danych nie było w pamięci.
 //!
-//! Test niczego nie zapisuje i nie tworzy pliku testowego.
+//! Gdy program nie trzyma jeszcze danych z wybranego dysku (świeża
+//! instalacja, brak uprawnień do śledzenia odczytów), próbką jest plik
+//! testowy tworzony na czas testu na tym dysku - jak w CrystalDiskMark.
 
 use std::fs::File;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +34,9 @@ const SAMPLE_MAX: usize = 512;
 pub const SAMPLE_MIN: usize = 16;
 /// Liczba odczytów losowych.
 const RANDOM_READS: usize = 16384;
+/// Wielkość pliku testowego we fragmentach po 1 MiB.
+const TEST_FILE_CHUNKS: u32 = 256;
+const TEST_FILE_NAME: &str = "tunecache-speedtest.tmp";
 /// Najdłuższy czas jednego przebiegu.
 const TIME_CAP: Duration = Duration::from_secs(5);
 
@@ -83,12 +89,16 @@ pub struct Report {
     /// Wielkość próbki w bajtach i liczba plików.
     pub sample: u64,
     pub files: usize,
+    /// Próbką był plik testowy, nie dane trzymane przez program.
+    pub test_file: bool,
     pub seq: Row,
     pub rnd: Row,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
+    /// Tworzenie pliku testowego.
+    Prepare,
     SeqCache,
     SeqDisk,
     RndCache,
@@ -97,8 +107,10 @@ pub enum Phase {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
-    /// Na tym dysku program trzyma w pamięci za mało danych.
+    /// Za mała próbka.
     NoData,
+    /// Nie udało się utworzyć pliku testowego (powód).
+    NoFile(String),
     /// Plików nie da się otworzyć z pominięciem pamięci podręcznej.
     NoDirect,
     Stopped,
@@ -215,6 +227,77 @@ impl Sample {
     }
 }
 
+/// Plik testowy usuwany po teście (także po błędzie).
+struct TestFile(PathBuf);
+
+impl Drop for TestFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Gdzie utworzyć plik testowy na dysku `letter`: główny folder dysku, a gdy
+/// nie wolno w nim pisać - folder tymczasowy, jeśli leży na tym dysku.
+fn test_file_places(letter: &str) -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from(format!("{letter}\\")).join(TEST_FILE_NAME)];
+    let temp = std::env::temp_dir();
+    if temp.to_string_lossy().get(..letter.len()).is_some_and(|p| p.eq_ignore_ascii_case(letter)) {
+        out.push(temp.join(TEST_FILE_NAME));
+    }
+    out
+}
+
+/// Zapisuje plik testowy z losowymi danymi (nie da się ich skompresować).
+fn write_test_file(
+    path: &Path,
+    chunks: u32,
+    rng: &mut Rng,
+    tick: &mut dyn FnMut(f32),
+    go_on: &dyn Fn() -> bool,
+) -> std::io::Result<()> {
+    let mut f = File::create(path)?;
+    let mut buf = vec![0u8; CHUNK as usize];
+    for i in 0..chunks {
+        if !go_on() {
+            break;
+        }
+        for word in buf.chunks_exact_mut(8) {
+            word.copy_from_slice(&rng.next().to_le_bytes());
+        }
+        f.write_all(&buf)?;
+        tick(i as f32 / chunks as f32);
+    }
+    // Dane mają leżeć na dysku, zanim zacznie się pomiar.
+    f.sync_all()
+}
+
+/// Tworzy plik testowy na dysku `letter` i zwraca próbkę z niego.
+fn make_test_file(
+    letter: &str,
+    chunks: u32,
+    seed: u64,
+    tick: &mut dyn FnMut(f32),
+    go_on: &dyn Fn() -> bool,
+) -> Result<(TestFile, Sample), Failure> {
+    // Plik nie może zapełnić dysku.
+    let need = chunks as u64 * CHUNK;
+    if sys::free_space(letter).is_some_and(|free| free < 4 * need) {
+        return Err(Failure::NoFile(crate::i18n::tr("za mało wolnego miejsca na dysku", "not enough free space on the drive").to_owned()));
+    }
+    let mut error = String::new();
+    for path in test_file_places(letter) {
+        let guard = TestFile(path.clone());
+        match write_test_file(&path, chunks, &mut Rng(seed | 1), tick, go_on) {
+            Ok(()) => {
+                let name: Arc<str> = path.to_string_lossy().as_ref().into();
+                return Ok((guard, Sample { files: vec![(name, (0..chunks).collect())] }));
+            }
+            Err(e) => error = e.to_string(),
+        }
+    }
+    Err(Failure::NoFile(error))
+}
+
 /// Miejsce odczytu: numer pliku w próbce i przesunięcie w pliku.
 type Spot = (usize, u64);
 
@@ -292,7 +375,17 @@ pub fn measure(
         return Err(Failure::NoData);
     }
     let buffered = open_all(sample, false);
-    let direct = open_all(sample, true);
+    let mut direct = open_all(sample, true);
+    // Plik otwarty z pominięciem pamięci, którego nie da się tak czytać
+    // (niektóre dyski wirtualne i szyfrowane), nie wchodzi do testu.
+    let mut probe = Buffer::new();
+    for (i, f) in direct.iter_mut().enumerate() {
+        let offset = sample.files[i].1.first().map_or(0, |&c| c as u64 * CHUNK);
+        if f.as_ref().is_some_and(|f| !read_block(f, probe.slice(BLOCK as usize), offset)) {
+            *f = None;
+        }
+    }
+    drop(probe);
     if direct.iter().all(Option::is_none) {
         return Err(Failure::NoDirect);
     }
@@ -325,9 +418,37 @@ pub fn measure(
         letter: letter.to_owned(),
         sample: seq.len() as u64 * CHUNK,
         files,
+        test_file: false,
         seq: Row { cache: seq_cache, disk: seq_disk },
         rnd: Row { cache: rnd_cache, disk: rnd_disk },
     })
+}
+
+/// Test dysku `letter`: na danych trzymanych w pamięci, a gdy jest ich za
+/// mało - na pliku testowym tworzonym na czas testu.
+pub fn run_test(
+    letter: &str,
+    cached: &[(Arc<str>, Vec<u32>)],
+    seed: u64,
+    cap: Duration,
+    progress: &mut dyn FnMut(Phase, f32),
+    go_on: &dyn Fn() -> bool,
+) -> Result<Report, Failure> {
+    let sample = Sample::pick(cached, letter, seed);
+    if sample.chunks() >= SAMPLE_MIN {
+        match measure(letter, &sample, seed, cap, progress, go_on) {
+            // Danych programu nie da się zmierzyć: zostaje plik testowy.
+            Err(Failure::NoData | Failure::NoDirect) => {}
+            other => return other,
+        }
+    }
+    let (_guard, sample) = make_test_file(letter, TEST_FILE_CHUNKS, seed, &mut |f| progress(Phase::Prepare, f), go_on)?;
+    if !go_on() {
+        return Err(Failure::Stopped);
+    }
+    let mut report = measure(letter, &sample, seed, cap, progress, go_on)?;
+    report.test_file = true;
+    Ok(report)
 }
 
 /// Test w osobnym wątku.
@@ -361,16 +482,15 @@ impl Bench {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(0x9E37_79B9_7F4A_7C15);
-            let sample = Sample::pick(&cached, &letter, seed);
             let set = |p: Progress| {
                 if let Ok(mut s) = state.lock() {
                     *s = p;
                 }
                 repaint();
             };
-            let result = measure(
+            let result = run_test(
                 &letter,
-                &sample,
+                &cached,
                 seed,
                 TIME_CAP,
                 &mut |phase, f| set(Progress::Running(phase, f)),
@@ -448,6 +568,29 @@ mod tests {
         let small = Sample { files: vec![(big.clone(), vec![0, 1])] };
         assert_eq!(measure(prefix, &small, 7, TIME_CAP, &mut |_, _| {}, &|| true), Err(Failure::NoData));
         assert_eq!(measure(prefix, &sample, 7, TIME_CAP, &mut |_, _| {}, &|| false), Err(Failure::Stopped));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_file_is_written_measured_and_removed() {
+        let dir = std::env::temp_dir().join(format!("tunecache-testfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(TEST_FILE_NAME);
+        {
+            let guard = TestFile(path.clone());
+            write_test_file(&path, 16, &mut Rng(5), &mut |_| {}, &|| true).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 16 * CHUNK);
+            // Dane losowe: dwa fragmenty się różnią.
+            let data = std::fs::read(&path).unwrap();
+            assert_ne!(data[..CHUNK as usize], data[CHUNK as usize..2 * CHUNK as usize]);
+            let name: Arc<str> = path.to_string_lossy().as_ref().into();
+            let sample = Sample { files: vec![(name, (0..16).collect())] };
+            let report = measure("?:", &sample, 5, TIME_CAP, &mut |_, _| {}, &|| true).unwrap();
+            assert_eq!(report.sample, 16 * CHUNK);
+            drop(guard);
+        }
+        assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

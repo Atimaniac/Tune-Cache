@@ -49,7 +49,7 @@ the files twice, with the two tests known from CrystalDiskMark (SEQ1M Q1T1 and R
   CrystalDiskMark measures. This is how long the read would take without the program.
 - **From memory** - normal reads, the way programs and games read files.
 
-The **Gain** column is the ratio of the two. The test writes nothing and creates no test file.
+The **Gain** column is the ratio of the two. When the program keeps no data from the drive yet (fresh install), the test creates a 256 MB test file on that drive, measures it and removes it.
 CrystalDiskMark itself cannot show the difference: it always bypasses the cache and measures the bare drive.
 
 <img src="docs/screenshots/speedtest.png" width="820" alt="Speed test window">

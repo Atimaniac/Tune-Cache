@@ -709,6 +709,7 @@ impl App {
             Progress::Idle => {}
             Progress::Running(phase, fraction) => {
                 let what = match phase {
+                    Phase::Prepare => tr("tworzenie pliku testowego", "creating the test file"),
                     Phase::SeqCache => tr("odczyt kolejny z pamięci", "sequential read from memory"),
                     Phase::SeqDisk => tr("odczyt kolejny z dysku", "sequential read from the drive"),
                     Phase::RndCache => tr("odczyt losowy z pamięci", "random read from memory"),
@@ -720,13 +721,13 @@ impl App {
             Progress::Failed(failure) => {
                 let letter = &self.bench_letter;
                 let text = match failure {
-                    Failure::NoData => trf!(
-                        "Na dysku {letter} program trzyma teraz w pamięci za mało danych, żeby było co mierzyć. Program najpierw musi poznać, co jest czytane z dysku: używaj komputera jak zwykle, potem kliknij „Odśwież teraz” i powtórz test.",
-                        "The program keeps too little data from drive {letter} in memory to measure anything. It first has to learn what is read from the drive: use the computer as usual, then click \"Refresh now\" and repeat the test."
+                    Failure::NoFile(e) => trf!(
+                        "Nie udało się utworzyć pliku testowego na dysku {letter}: {e}.",
+                        "The test file could not be created on drive {letter}: {e}."
                     ),
                     _ => trf!(
-                        "Plików z dysku {letter} nie udało się otworzyć do odczytu z pominięciem pamięci.",
-                        "The files on drive {letter} could not be opened for reading that bypasses the memory."
+                        "Dysku {letter} nie da się czytać z pominięciem pamięci, więc nie ma z czym porównać odczytu z pamięci.",
+                        "Drive {letter} cannot be read bypassing the memory, so there is nothing to compare the read from memory with."
                     ),
                 };
                 ui.label(RichText::new(text).color(WARN));
@@ -736,8 +737,8 @@ impl App {
         ui.add_space(6.0);
         ui.label(
             RichText::new(tr(
-                "Test czyta próbkę danych, które program trzyma w pamięci RAM - dwa razy te same miejsca plików. „Z dysku” to odczyt z pominięciem pamięci, tak jak mierzy CrystalDiskMark: tyle trwałby bez programu. „Z pamięci” to zwykły odczyt, taki jak w programach i grach. Test niczego nie zapisuje. Sam CrystalDiskMark nie pokaże różnicy, bo zawsze omija pamięć i mierzy goły dysk.",
-                "The test reads a sample of the data the program keeps in RAM - the same places of the files twice. \"From the drive\" bypasses the memory, the way CrystalDiskMark measures: that is how long it would take without the program. \"From memory\" is a normal read, as programs and games do it. The test writes nothing. CrystalDiskMark itself shows no difference, because it always bypasses the memory and measures the bare drive.",
+                "Test czyta te same miejsca plików dwa razy. „Z dysku” to odczyt z pominięciem pamięci, tak jak mierzy CrystalDiskMark: tyle trwałby bez programu. „Z pamięci” to zwykły odczyt, taki jak w programach i grach. Próbką są dane, które program trzyma w pamięci RAM; gdy jeszcze ich nie ma - plik testowy 256 MB tworzony na dysku na czas testu. Sam CrystalDiskMark nie pokaże różnicy, bo zawsze omija pamięć i mierzy goły dysk.",
+                "The test reads the same places of the files twice. \"From the drive\" bypasses the memory, the way CrystalDiskMark measures: that is how long it would take without the program. \"From memory\" is a normal read, as programs and games do it. The sample is the data the program keeps in RAM; when there is none yet - a 256 MB test file created on the drive for the time of the test. CrystalDiskMark itself shows no difference, because it always bypasses the memory and measures the bare drive.",
             ))
             .size(11.5)
             .color(MUTED),
@@ -816,31 +817,50 @@ fn bench_report(ui: &mut egui::Ui, r: &Report) {
     });
     ui.add_space(4.0);
     let (letter, files) = (&r.letter, r.files);
-    ui.label(
-        RichText::new(trf!(
+    let sample = if r.test_file {
+        trf!(
+            "Próbka: plik testowy {} na dysku {letter} (usunięty po teście).",
+            "Sample: a {} test file on drive {letter} (removed after the test).",
+            size(r.sample)
+        )
+    } else {
+        trf!(
             "Próbka: {} z {files} plików trzymanych w pamięci, dysk {letter}.",
             "Sample: {} from {files} files kept in memory, drive {letter}.",
             size(r.sample)
-        ))
-        .size(12.5)
-        .color(MUTED),
-    );
-    let (text, color) = if r.rnd.gain().is_some_and(|g| g >= 1.5) || r.seq.gain().is_some_and(|g| g >= 1.5) {
-        (
+        )
+    };
+    ui.label(RichText::new(sample).size(12.5).color(MUTED));
+    let faster = r.rnd.gain().is_some_and(|g| g >= 1.5) || r.seq.gain().is_some_and(|g| g >= 1.5);
+    let (text, color) = match (r.test_file, faster) {
+        (false, true) => (
             tr(
                 "Dane trzymane przez program są czytane szybciej niż z dysku - program działa.",
                 "The data kept by the program is read faster than from the drive - the program works.",
             ),
             OK,
-        )
-    } else {
-        (
+        ),
+        (false, false) => (
             tr(
                 "Odczyt z pamięci nie jest wyraźnie szybszy. Albo Windows usunął te dane z pamięci (kliknij „Odśwież teraz” i powtórz test), albo dysk jest tak szybki, że pamięć nic nie dodaje.",
                 "Reading from memory is not clearly faster. Either Windows dropped this data from memory (click \"Refresh now\" and repeat the test), or the drive is so fast that memory adds nothing.",
             ),
             WARN,
-        )
+        ),
+        (true, true) => (
+            tr(
+                "Program nie trzyma jeszcze w pamięci danych z tego dysku, więc wynik pokazuje, ile na tym dysku daje pamięć RAM: tyle zyskają pliki, które program pozna i wczyta. Używaj komputera jak zwykle i powtórz test później - wtedy zmierzy prawdziwe dane.",
+                "The program keeps no data from this drive in memory yet, so the result shows what RAM gives on this drive: that is what the files the program learns and loads will gain. Use the computer as usual and repeat the test later - it will then measure real data.",
+            ),
+            MUTED,
+        ),
+        (true, false) => (
+            tr(
+                "Na pliku testowym odczyt z pamięci nie jest wyraźnie szybszy - ten dysk jest tak szybki, że pamięć RAM niewiele dodaje.",
+                "On the test file, reading from memory is not clearly faster - this drive is so fast that RAM adds little.",
+            ),
+            WARN,
+        ),
     };
     ui.label(RichText::new(text).color(color));
 }
@@ -957,6 +977,7 @@ fn demo_report() -> Report {
         letter: "E:".to_owned(),
         sample: 512 << 20,
         files: 37,
+        test_file: false,
         seq: Row { disk: pass(182.4, 1048576.0), cache: pass(6140.0, 1048576.0) },
         rnd: Row { disk: pass(0.71, 4096.0), cache: pass(1385.0, 4096.0) },
     }

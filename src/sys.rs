@@ -231,6 +231,13 @@ mod imp {
         Ok(file)
     }
 
+    /// Wolne miejsce na dysku `letter` ("D:") w bajtach.
+    pub fn free_space(letter: &str) -> Option<u64> {
+        let root = HSTRING::from(format!(r"{letter}\"));
+        let mut free = 0u64;
+        unsafe { GetDiskFreeSpaceExW(&root, Some(&mut free), None, None) }.ok().map(|_| free)
+    }
+
     /// Otwiera plik do testu szybkości: zwykły priorytet odczytów; `direct` -
     /// z pominięciem pamięci podręcznej Windows (odczyt zawsze z dysku).
     pub fn open_bench(path: &Path, direct: bool) -> std::io::Result<File> {
@@ -263,12 +270,16 @@ mod imp {
         File::open(path)
     }
 
+    pub fn free_space(_letter: &str) -> Option<u64> {
+        None
+    }
+
     pub fn open_bench(path: &Path, _direct: bool) -> std::io::Result<File> {
         File::open(path)
     }
 }
 
-pub use imp::{memory, open_bench, volumes};
+pub use imp::{free_space, memory, open_bench, volumes};
 
 /// Otwiera plik do wczytania do pamięci.
 pub fn open(path: &Path) -> std::io::Result<File> {

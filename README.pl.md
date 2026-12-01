@@ -58,7 +58,7 @@ plików dwa razy, dwoma testami znanymi z CrystalDiskMark (SEQ1M Q1T1 i RND4K Q1
   mierzy CrystalDiskMark. Tyle trwałby odczyt bez programu.
 - **Z pamięci** - zwykły odczyt, taki jak w programach i grach.
 
-Kolumna **Zysk** to stosunek obu wyników. Test niczego nie zapisuje i nie tworzy pliku testowego.
+Kolumna **Zysk** to stosunek obu wyników. Gdy program nie trzyma jeszcze danych z dysku (świeża instalacja), test tworzy na nim plik testowy 256 MB, mierzy go i usuwa.
 Sam CrystalDiskMark nie pokaże różnicy: zawsze omija pamięć podręczną i mierzy goły dysk.
 
 <img src="docs/screenshots/speedtest.png" width="820" alt="Okno testu szybkości">
